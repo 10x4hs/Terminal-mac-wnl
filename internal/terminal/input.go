@@ -106,6 +106,9 @@ func (p *Parser) escape(flush bool) (Event, int, bool) {
 			}
 		}
 		if end < 0 {
+			if flush && len(buf) == 2 {
+				return Event{Kind: Key, Key: "alt+["}, 2, true // the user typed Alt+[
+			}
 			if len(buf) > 128 {
 				return Event{}, len(buf), true
 			}
@@ -125,7 +128,14 @@ func (p *Parser) escape(flush bool) (Event, int, bool) {
 	}
 	r, size := utf8.DecodeRune(buf[1:])
 	if r >= 0x20 && r < 0x7f {
-		return Event{Kind: Key, Key: "alt+" + string(r)}, 1 + size, true
+		key := string(r)
+		switch r {
+		case '+':
+			key = "plus" // "+" separates parts in key specs
+		case ' ':
+			key = "space"
+		}
+		return Event{Kind: Key, Key: "alt+" + key}, 1 + size, true
 	}
 	return Event{Kind: Key, Key: "escape"}, 1, true
 }

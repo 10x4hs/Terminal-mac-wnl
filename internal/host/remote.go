@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -12,6 +13,7 @@ import (
 // use and once more if the connection dropped, for example after the container restarted.
 type Remote struct {
 	Machine Machine
+	dial    func() (*Session, error) // for tests; defaults to Machine.Dial
 	mu      sync.Mutex
 	s       *Session
 }
@@ -22,12 +24,17 @@ func (r *Remote) session() (*Session, error) {
 	if r.s != nil {
 		select {
 		case <-r.s.Done():
+			_ = r.s.Close() // ends the docker exec process and releases its pipes
 			r.s = nil
 		default:
 			return r.s, nil
 		}
 	}
-	s, err := r.Machine.Dial()
+	dial := r.dial
+	if dial == nil {
+		dial = r.Machine.Dial
+	}
+	s, err := dial()
 	if err != nil {
 		return nil, err
 	}
@@ -43,12 +50,21 @@ func (r *Remote) Call(ctx context.Context, action string, args any) (protocol.He
 			return protocol.Header{}, nil, r.explain(ctx, err)
 		}
 		h, payload, err := s.Call(ctx, action, args)
-		if err == nil || s.Err() == nil {
-			return h, payload, err // success, or the action itself failed
+		if err == nil || !errors.Is(err, ErrNotSent) {
+			// Success, the action failed, or the connection dropped after the request was
+			// written: retrying could type or click twice.
+			return h, payload, r.connectionHint(ctx, s, err)
 		}
 		lastErr = err
 	}
 	return protocol.Header{}, nil, r.explain(ctx, lastErr)
+}
+
+func (r *Remote) connectionHint(ctx context.Context, s *Session, err error) error {
+	if err != nil && s.Err() != nil {
+		return r.explain(ctx, err)
+	}
+	return err
 }
 
 // explain turns connection failures into a hint when the container is not running.

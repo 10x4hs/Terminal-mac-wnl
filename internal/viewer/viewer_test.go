@@ -56,6 +56,42 @@ func TestMouseMapping(t *testing.T) {
 	}
 }
 
+func TestChordAndExtraButtons(t *testing.T) {
+	v := &viewer{actions: make(chan action, 16)}
+	v.layout = terminal.Fit(1280, 800, 128, 41, 10, 20)
+	v.handle([]terminal.Event{
+		{Kind: terminal.Mouse, Button: 128, Column: 2, Row: 2},                 // back button: ignored
+		{Kind: terminal.Mouse, Button: 128, Column: 2, Row: 2, Released: true}, // ignored
+		{Kind: terminal.Mouse, Button: 0, Column: 2, Row: 2},                   // left down
+		{Kind: terminal.Mouse, Button: 2, Column: 2, Row: 2},                   // right down
+		{Kind: terminal.Mouse, Button: 2, Column: 2, Row: 2, Released: true},   // right up
+		{Kind: terminal.Mouse, Button: 0, Column: 2, Row: 2, Released: true},   // left up
+		{Kind: terminal.Mouse, Button: 1, Column: 2, Row: 2},                   // middle down, never released
+	})
+	var got []string
+	for len(v.actions) > 0 {
+		a := <-v.actions
+		p := a.args.(protocol.PointArgs)
+		got = append(got, p.State+" "+p.Button)
+	}
+	want := []string{"down left", "down right", "up right", "up left", "down middle"}
+	if len(got) != len(want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+	release := v.releaseAll()
+	if len(release) != 1 || release[0].args.(protocol.PointArgs).Button != "middle" || release[0].args.(protocol.PointArgs).State != "up" {
+		t.Fatalf("releaseAll = %+v", release)
+	}
+	if len(v.releaseAll()) != 0 {
+		t.Fatal("buttons still held after releaseAll")
+	}
+}
+
 func TestReadOnlyDropsInput(t *testing.T) {
 	v := &viewer{actions: make(chan action, 16), opts: Options{ReadOnly: true}}
 	v.layout = terminal.Fit(1280, 800, 128, 41, 10, 20)

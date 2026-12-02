@@ -57,7 +57,9 @@ type viewer struct {
 	last      *host.Frame
 	status    string
 	statusErr string
-	pressed   int // X button held, 0 when none
+	pressed   uint8 // bit per held button: 1 left, 2 middle, 4 right
+	lastX     int   // last pointer position sent to the guest
+	lastY     int
 	actions   chan action
 	errs      chan error
 	frames    <-chan host.Frame
@@ -99,7 +101,7 @@ func Run(ctx context.Context, s *host.Session, opts Options) error {
 		v.protocol = Detect(os.Getenv)
 	}
 	input := make(chan []byte, 64)
-	go readInput(in, input)
+	go readInput(stdinReader(in), input)
 
 	v.write("\x1b[?1049h\x1b[?25l\x1b[2J" + terminal.Queries)
 	defer func() {
@@ -137,6 +139,12 @@ collect:
 	actx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go v.runActions(actx)
+	defer func() {
+		// Leaving mid-drag must not leave a button held in the desktop.
+		for _, a := range v.releaseAll() {
+			v.send(context.Background(), a)
+		}
+	}()
 	if err := v.relayout(ctx); err != nil {
 		return err
 	}
@@ -319,6 +327,9 @@ func (v *viewer) send(ctx context.Context, a action) {
 }
 
 func (v *viewer) queue(name string, args any) {
+	if p, ok := args.(protocol.PointArgs); ok {
+		v.lastX, v.lastY = p.X, p.Y
+	}
 	select {
 	case v.actions <- action{name, args}:
 	default: // drop input rather than block the terminal if the guest stalls
@@ -363,6 +374,9 @@ var wheelDirections = map[int]string{64: "up", 65: "down", 66: "left", 67: "righ
 
 func (v *viewer) mouse(e terminal.Event) {
 	code := e.Button &^ (4 | 8 | 16) // drop shift/alt/ctrl bits
+	if code&128 != 0 {
+		return // buttons 8-11 (back, forward): not forwarded
+	}
 	if dir, ok := wheelDirections[code]; ok {
 		if x, y, inside := v.layout.Point(e.Column, e.Row); inside {
 			v.queue("scroll", protocol.ScrollArgs{X: x, Y: y, Direction: dir, Amount: 1})
@@ -380,11 +394,12 @@ func (v *viewer) mouse(e terminal.Event) {
 	if !ok {
 		return
 	}
+	bit := uint8(1) << (code & 3)
 	if e.Released {
-		if v.pressed != 0 {
+		if v.pressed&bit != 0 {
 			x, y := v.layout.Clamp(e.Column, e.Row)
 			v.queue("mouse", protocol.PointArgs{X: x, Y: y, State: "up", Button: name})
-			v.pressed = 0
+			v.pressed &^= bit
 		}
 		return
 	}
@@ -392,6 +407,19 @@ func (v *viewer) mouse(e terminal.Event) {
 	if !inside {
 		return
 	}
-	v.pressed = code&3 + 1
+	v.pressed |= bit
 	v.queue("mouse", protocol.PointArgs{X: x, Y: y, State: "down", Button: name})
+}
+
+// releaseAll returns "up" actions for buttons still held, for example when the user leaves the
+// viewer in the middle of a drag, and forgets them.
+func (v *viewer) releaseAll() []action {
+	var out []action
+	for code, name := range []string{"left", "middle", "right"} {
+		if v.pressed&(1<<code) != 0 {
+			out = append(out, action{"mouse", protocol.PointArgs{X: v.lastX, Y: v.lastY, State: "up", Button: name}})
+		}
+	}
+	v.pressed = 0
+	return out
 }

@@ -13,6 +13,16 @@ import (
 	"github.com/10x4hs/Terminal-mac-wnl/internal/protocol"
 )
 
+// ErrNotSent wraps failures that happened before the request reached the guest, so retrying
+// cannot repeat an action.
+var ErrNotSent = errors.New("request not sent")
+
+type notSent struct{ err error }
+
+func (e notSent) Error() string        { return e.err.Error() }
+func (e notSent) Is(target error) bool { return target == ErrNotSent }
+func (e notSent) Unwrap() error        { return e.err }
+
 // Frame is one stream frame from the guest.
 type Frame struct {
 	Info    protocol.FrameInfo
@@ -143,7 +153,7 @@ func (s *Session) send(action string, args any) (uint64, chan reply, error) {
 	if s.err != nil {
 		err := s.err
 		s.mu.Unlock()
-		return 0, nil, err
+		return 0, nil, notSent{err}
 	}
 	s.pending[id] = ch
 	s.mu.Unlock()
@@ -151,7 +161,7 @@ func (s *Session) send(action string, args any) (uint64, chan reply, error) {
 		s.mu.Lock()
 		delete(s.pending, id)
 		s.mu.Unlock()
-		return 0, nil, fmt.Errorf("cannot reach the guest helper: %w", err)
+		return 0, nil, notSent{fmt.Errorf("cannot reach the guest helper: %w", err)}
 	}
 	return id, ch, nil
 }
@@ -206,6 +216,10 @@ func (s *Session) Stream(ctx context.Context, args protocol.StreamArgs) (<-chan 
 	s.streams[id] = frames
 	s.mu.Unlock()
 	if err := s.w.Write(protocol.Header{ID: id, Kind: protocol.KindRequest, Action: "stream", Args: raw}, nil); err != nil {
+		s.mu.Lock()
+		delete(s.pending, id)
+		delete(s.streams, id)
+		s.mu.Unlock()
 		return nil, err
 	}
 	if _, _, err := s.wait(ctx, id, ch); err != nil {

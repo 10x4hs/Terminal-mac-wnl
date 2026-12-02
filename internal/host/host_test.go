@@ -5,6 +5,8 @@ import (
 	"errors"
 	"image/color"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -103,7 +105,7 @@ func TestRunArgs(t *testing.T) {
 		"-e TWNL_WIDTH=1440", "-e TWNL_HEIGHT=900",
 		"-v terminal-wnl-work-home:/home/agent",
 		"--mount type=bind,source=/src/app,target=/home/agent/shared,readonly",
-		"--cpus 2", "--memory 4g",
+		"--cpus 2", "--memory 4g", "--init",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q in %s", want, joined)
@@ -141,6 +143,15 @@ func TestValidateShare(t *testing.T) {
 	}
 	if err := ValidateShare(dir + "/missing"); err == nil {
 		t.Fatal("missing path accepted")
+	}
+	for _, name := range []string{"a,source=x", `b"c`} {
+		odd := filepath.Join(dir, name)
+		if err := os.Mkdir(odd, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateShare(odd); err == nil {
+			t.Fatalf("%q accepted; it would break the --mount field", name)
+		}
 	}
 	if home, err := userHome(); err == nil {
 		if err := ValidateShare(home); err == nil {

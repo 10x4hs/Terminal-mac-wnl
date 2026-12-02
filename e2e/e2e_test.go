@@ -175,6 +175,32 @@ func TestDesktop(t *testing.T) {
 		}
 	})
 
+	t.Run("a timed-out command is stopped and reported", func(t *testing.T) {
+		short, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		_, err := m.Exec(short, "sleep 777", false)
+		if err == nil || !strings.Contains(err.Error(), "timed out") {
+			t.Fatalf("error = %v", err)
+		}
+		eventually(t, "sleep 777 to be gone", func() bool {
+			// Count exact matches; pgrep -f would also match the shell running the check.
+			res, _ := m.Exec(ctx, "ps -eo args= | grep -cx 'sleep 777' || true", false)
+			return strings.TrimSpace(res.Stdout) == "0"
+		})
+	})
+
+	t.Run("background commands leave no zombies", func(t *testing.T) {
+		for range 3 {
+			if _, err := m.Exec(ctx, "sleep 0.2", true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(time.Second)
+		if got := exec(t, m, "ps -eo stat= | grep -c '^Z' || true"); got != "0" {
+			t.Fatalf("%s zombie processes", got)
+		}
+	})
+
 	t.Run("helper reconnects after the container restarts", func(t *testing.T) {
 		remote := &host.Remote{Machine: m}
 		defer remote.Close()

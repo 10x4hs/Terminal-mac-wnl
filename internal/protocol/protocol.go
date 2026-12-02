@@ -122,6 +122,9 @@ type (
 	}
 )
 
+// ErrTooLarge is returned by Write for a message over MaxHeader or MaxPayload. Nothing is written.
+var ErrTooLarge = errors.New("message exceeds the protocol size limit")
+
 // Writer writes messages. It is safe for concurrent use.
 type Writer struct {
 	mu sync.Mutex
@@ -136,7 +139,7 @@ func (w *Writer) Write(h Header, payload []byte) error {
 		return err
 	}
 	if len(header) > MaxHeader || len(payload) > MaxPayload {
-		return errors.New("message too large")
+		return ErrTooLarge
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()

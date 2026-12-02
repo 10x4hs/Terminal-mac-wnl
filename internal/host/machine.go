@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -63,6 +64,7 @@ func RunArgs(name string, o Options) []string {
 		"--label", labelName + "=" + name,
 		"--label", labelWidth + "=" + strconv.Itoa(o.Width),
 		"--label", labelHeight + "=" + strconv.Itoa(o.Height),
+		"--init", // reaps orphans of background commands; xfce4-session does not
 		"--shm-size", "1g",
 		"--add-host", "host.docker.internal:host-gateway",
 		"-e", "TWNL_WIDTH=" + strconv.Itoa(o.Width),
@@ -86,6 +88,9 @@ func userHome() (string, error) { return os.UserHomeDir() }
 
 // ValidateShare requires an absolute path to an existing directory other than / or the home folder.
 func ValidateShare(path string) error {
+	if strings.ContainsAny(path, ",\"") {
+		return fmt.Errorf("share path %q must not contain a comma or double quote", path)
+	}
 	if !filepath.IsAbs(path) {
 		return fmt.Errorf("share path %q must be absolute", path)
 	}
@@ -332,7 +337,8 @@ type exitReader struct {
 
 func (e *exitReader) Read(p []byte) (int, error) {
 	n, err := e.r.Read(p)
-	if errors.Is(err, io.EOF) {
+	// cmd.Wait may close the pipe before the last read returns EOF.
+	if errors.Is(err, io.EOF) || errors.Is(err, os.ErrClosed) {
 		select {
 		case <-e.waited:
 		case <-time.After(2 * time.Second):
@@ -383,24 +389,38 @@ type ExecResult struct {
 }
 
 // Exec runs a shell command as the desktop user with DISPLAY set. Background commands are
-// detached and return immediately.
+// detached and return immediately. A foreground command is limited by ctx's deadline inside
+// the container, because killing the docker CLI does not stop a process started by docker exec.
 func (m Machine) Exec(ctx context.Context, command string, background bool) (ExecResult, error) {
 	script := command
+	limit := 0
 	if background {
 		script = "setsid -f bash -lc " + shellQuote(command) + " >/dev/null 2>&1 </dev/null"
+	} else if deadline, ok := ctx.Deadline(); ok {
+		limit = max(1, int(math.Ceil(time.Until(deadline).Seconds())))
+		script = fmt.Sprintf("timeout -k 5 %d bash -lc %s", limit, shellQuote(command))
+		// Give the in-container timeout time to fire and report before the CLI is killed.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), time.Duration(limit+15)*time.Second)
+		defer cancel()
 	}
+	started := time.Now()
 	cmd := exec.CommandContext(ctx, m.Docker.bin(), m.execArgs(false, "bash", "-lc", script)...)
 	stdout, stderr := &limitedBuffer{limit: 64 << 10}, &limitedBuffer{limit: 16 << 10}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err := cmd.Run()
 	res := ExecResult{Stdout: stdout.String(), Stderr: stderr.String()}
+	if ctx.Err() != nil {
+		return res, fmt.Errorf("command timed out: %w", ctx.Err())
+	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		res.ExitCode = exitErr.ExitCode()
+		// timeout(1) exits 124, or 137 after -k, when the limit is reached.
+		if limit > 0 && (res.ExitCode == 124 || res.ExitCode == 137) && time.Since(started) >= time.Duration(limit)*time.Second-500*time.Millisecond {
+			return res, fmt.Errorf("command timed out after %ds and was stopped", limit)
+		}
 		return res, nil
-	}
-	if ctx.Err() != nil {
-		return res, fmt.Errorf("command timed out: %w", ctx.Err())
 	}
 	return res, err
 }

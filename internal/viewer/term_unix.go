@@ -3,6 +3,7 @@
 package viewer
 
 import (
+	"io"
 	"os"
 
 	"golang.org/x/sys/unix"
@@ -18,3 +19,5 @@ func pixelSize(f *os.File) (int, int) {
 }
 
 func enableVT() func() { return func() {} }
+
+func stdinReader(f *os.File) io.Reader { return f }

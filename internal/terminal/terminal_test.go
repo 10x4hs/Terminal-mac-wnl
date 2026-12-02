@@ -40,12 +40,28 @@ func TestParserEscapes(t *testing.T) {
 		"\x1b[15~":  {Kind: Key, Key: "f5"},
 		"\x1bOP":    {Kind: Key, Key: "f1"},
 		"\x1bx":     {Kind: Key, Key: "alt+x"},
+		"\x1b+":     {Kind: Key, Key: "alt+plus"},
+		"\x1b ":     {Kind: Key, Key: "alt+space"},
 	}
 	for input, want := range cases {
 		got := feed(&p, input, false)
 		if len(got) != 1 || got[0] != want {
 			t.Errorf("%q => %+v, want %+v", input, got, want)
 		}
+	}
+}
+
+func TestParserFlushesUnfinishedCSI(t *testing.T) {
+	var p Parser
+	if got := feed(&p, "\x1b[", false); len(got) != 0 {
+		t.Fatalf("unfinished CSI emitted %+v", got)
+	}
+	got := feed(&p, "", true)
+	if len(got) != 1 || got[0].Key != "alt+[" {
+		t.Fatalf("flushed alt+[ = %+v", got)
+	}
+	if got := feed(&p, "x", false); len(got) != 1 || got[0].Text != "x" {
+		t.Fatalf("next key after alt+[ = %+v", got)
 	}
 }
 

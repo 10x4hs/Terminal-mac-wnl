@@ -67,7 +67,11 @@ func Serve(ctx context.Context, r io.Reader, w io.Writer, d Desktop, version str
 			continue
 		}
 		reply, payload := s.handle(ctx, h)
-		if err := s.out.Write(reply, payload); err != nil {
+		err = s.out.Write(reply, payload)
+		if errors.Is(err, protocol.ErrTooLarge) {
+			err = s.out.Write(protocol.Failure(h.ID, fmt.Errorf("%s result is too large to send; use a smaller screen or JPEG", h.Action)), nil)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -398,7 +402,12 @@ func (s *server) runStream(ctx context.Context, id uint64, a protocol.StreamArgs
 			if ctx.Err() != nil {
 				return
 			}
-			if err := s.out.Write(protocol.Header{ID: id, Kind: protocol.KindFrame, OK: true, Result: info}, payload); err != nil {
+			err = s.out.Write(protocol.Header{ID: id, Kind: protocol.KindFrame, OK: true, Result: info}, payload)
+			if errors.Is(err, protocol.ErrTooLarge) {
+				_ = s.out.Write(protocol.Header{ID: id, Kind: protocol.KindFrame, Error: "stream frame is too large; use a smaller window"}, nil)
+				return
+			}
+			if err != nil {
 				return
 			}
 		}
