@@ -5,7 +5,6 @@ import (
 	"errors"
 	"image/color"
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -145,12 +144,9 @@ func TestValidateShare(t *testing.T) {
 		t.Fatal("missing path accepted")
 	}
 	for _, name := range []string{"a,source=x", `b"c`} {
-		odd := filepath.Join(dir, name)
-		if err := os.Mkdir(odd, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := ValidateShare(odd); err == nil {
-			t.Fatalf("%q accepted; it would break the --mount field", name)
+		// Rejected before touching the file system, so the folder need not exist (Windows cannot create the second).
+		if err := ValidateShare(filepath.Join(dir, name)); err == nil || !strings.Contains(err.Error(), "comma or double quote") {
+			t.Fatalf("%q: error = %v", name, err)
 		}
 	}
 	if home, err := userHome(); err == nil {
