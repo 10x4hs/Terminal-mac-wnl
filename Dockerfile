@@ -15,7 +15,7 @@ ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8
 RUN apt-get update && apt-get install -y --no-install-recommends \
         xvfb x11-utils x11-xserver-utils xdotool dbus-x11 \
         xfce4-session xfwm4 xfce4-panel xfdesktop4 xfce4-settings xfconf thunar xfce4-terminal \
-        adwaita-icon-theme elementary-xfce-icon-theme \
+        adwaita-icon-theme elementary-xfce-icon-theme librsvg2-common \
         chromium fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
         ca-certificates curl git less nano procps sudo \
     && rm -rf /var/lib/apt/lists/* \
